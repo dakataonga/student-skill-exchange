@@ -1,9 +1,11 @@
+
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import nodemailer from "nodemailer";
 import { query } from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
+
 const router = Router();
 
 // Email transporter
@@ -40,8 +42,7 @@ async function sendVerificationEmail(email, code) {
     `,
   });
 
-  // This line shows the Ethereal preview link in the terminal
-  console.log("Preview URL: %s", nodemailer.getTestMessageUrl(info));
+  console.log("Email sent:", info.messageId);
 }
 
 // ─────────────────────────────────────────
@@ -49,14 +50,25 @@ async function sendVerificationEmail(email, code) {
 // ─────────────────────────────────────────
 router.post("/register", async (req, res) => {
   const { name, email, password, student_id } = req.body;
+
   if (!name || !email || !password || !student_id) {
-    return res.status(400).json({ error: "name, email, password, student_id are required" });
+    return res.status(400).json({
+      error: "name, email, password, student_id are required",
+    });
   }
 
   try {
-    const existing = await query("SELECT id FROM users WHERE email = $1", [email]);
+    const cleanEmail = email.trim().toLowerCase();
+
+    const existing = await query(
+      "SELECT id FROM users WHERE LOWER(email) = $1",
+      [cleanEmail]
+    );
+
     if (existing.rows.length > 0) {
-      return res.status(409).json({ error: "Email already registered" });
+      return res.status(409).json({
+        error: "Email already registered",
+      });
     }
 
     const password_hash = await bcrypt.hash(password, 10);
@@ -64,14 +76,15 @@ router.post("/register", async (req, res) => {
     const expires = new Date(Date.now() + 10 * 60 * 1000);
 
     const result = await query(
-      `INSERT INTO users (name, email, password_hash, student_id, email_code, email_code_expires, email_verified)
+      `INSERT INTO users
+       (name, email, password_hash, student_id, email_code, email_code_expires, email_verified)
        VALUES ($1, $2, $3, $4, $5, $6, FALSE)
        RETURNING id, name, email, role, verified, student_id, email_verified`,
-      [name, email, password_hash, student_id, code, expires]
+      [name, cleanEmail, password_hash, student_id, code, expires]
     );
 
     try {
-      await sendVerificationEmail(email, code);
+      await sendVerificationEmail(cleanEmail, code);
     } catch (mailErr) {
       console.error("Failed to send verification email:", mailErr.message);
     }
@@ -80,9 +93,13 @@ router.post("/register", async (req, res) => {
       message: "Registered successfully. Please check your email for the verification code.",
       user: result.rows[0],
     });
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Registration failed" });
+    console.error("Registration error:", err);
+
+    res.status(500).json({
+      error: "Registration failed",
+    });
   }
 });
 
@@ -91,35 +108,63 @@ router.post("/register", async (req, res) => {
 // ─────────────────────────────────────────
 router.post("/verify-email", async (req, res) => {
   const { email, code } = req.body;
+
   if (!email || !code) {
-    return res.status(400).json({ error: "email and code are required" });
+    return res.status(400).json({
+      error: "email and code are required",
+    });
   }
 
   try {
+    const cleanEmail = email.trim().toLowerCase();
+
     const result = await query(
-      `SELECT id, email_code, email_code_expires, email_verified FROM users WHERE email = $1`,
-      [email]
+      `SELECT id, email_code, email_code_expires, email_verified
+       FROM users WHERE LOWER(email) = $1`,
+      [cleanEmail]
     );
+
     const user = result.rows[0];
 
-    if (!user) return res.status(404).json({ error: "User not found" });
-    if (user.email_verified) return res.json({ message: "Email is already verified" });
-    if (!user.email_code || user.email_code !== code) {
-      return res.status(400).json({ error: "Invalid verification code" });
+    if (!user) {
+      return res.status(404).json({ error: "User not found" });
     }
+
+    if (user.email_verified) {
+      return res.json({ message: "Email is already verified" });
+    }
+
+    if (!user.email_code || user.email_code !== String(code).trim()) {
+      return res.status(400).json({
+        error: "Invalid verification code",
+      });
+    }
+
     if (new Date() > new Date(user.email_code_expires)) {
-      return res.status(400).json({ error: "Verification code has expired" });
+      return res.status(400).json({
+        error: "Verification code has expired",
+      });
     }
 
     await query(
-      `UPDATE users SET email_verified = TRUE, email_code = NULL, email_code_expires = NULL WHERE id = $1`,
+      `UPDATE users
+       SET email_verified = TRUE,
+           email_code = NULL,
+           email_code_expires = NULL
+       WHERE id = $1`,
       [user.id]
     );
 
-    res.json({ message: "Email verified successfully" });
+    res.json({
+      message: "Email verified successfully",
+    });
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Verification failed" });
+    console.error("Email verification error:", err);
+
+    res.status(500).json({
+      error: "Verification failed",
+    });
   }
 });
 
@@ -128,32 +173,58 @@ router.post("/verify-email", async (req, res) => {
 // ─────────────────────────────────────────
 router.post("/resend-code", async (req, res) => {
   const { email } = req.body;
-  if (!email) return res.status(400).json({ error: "email is required" });
+
+  if (!email) {
+    return res.status(400).json({
+      error: "email is required",
+    });
+  }
 
   try {
+    const cleanEmail = email.trim().toLowerCase();
+
     const result = await query(
-      `SELECT id, email_verified FROM users WHERE email = $1`,
-      [email]
+      `SELECT id, email_verified
+       FROM users WHERE LOWER(email) = $1`,
+      [cleanEmail]
     );
+
     const user = result.rows[0];
 
-    if (!user) return res.status(404).json({ error: "User not found" });
-    if (user.email_verified) return res.json({ message: "Email is already verified" });
+    if (!user) {
+      return res.status(404).json({
+        error: "User not found",
+      });
+    }
+
+    if (user.email_verified) {
+      return res.json({
+        message: "Email is already verified",
+      });
+    }
 
     const code = generateCode();
     const expires = new Date(Date.now() + 10 * 60 * 1000);
 
     await query(
-      `UPDATE users SET email_code = $1, email_code_expires = $2 WHERE id = $3`,
+      `UPDATE users
+       SET email_code = $1, email_code_expires = $2
+       WHERE id = $3`,
       [code, expires, user.id]
     );
 
-    await sendVerificationEmail(email, code);
+    await sendVerificationEmail(cleanEmail, code);
 
-    res.json({ message: "A new verification code has been sent to your email" });
+    res.json({
+      message: "A new verification code has been sent to your email",
+    });
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Failed to resend code" });
+    console.error("Resend code error:", err);
+
+    res.status(500).json({
+      error: "Failed to resend code",
+    });
   }
 });
 
@@ -162,22 +233,53 @@ router.post("/resend-code", async (req, res) => {
 // ─────────────────────────────────────────
 router.post("/login", async (req, res) => {
   const { email, password } = req.body;
+
   if (!email || !password) {
-    return res.status(400).json({ error: "email and password are required" });
+    return res.status(400).json({
+      error: "email and password are required",
+    });
   }
 
   try {
-    const result = await query("SELECT * FROM users WHERE email = $1", [email]);
-    const user = result.rows[0];
-    if (!user) return res.status(401).json({ error: "Invalid credentials" });
+    // Normalize email for mobile and desktop login
+    const cleanEmail = email.trim().toLowerCase();
 
-    const match = await bcrypt.compare(password, user.password_hash);
-    if (!match) return res.status(401).json({ error: "Invalid credentials" });
+    const result = await query(
+      `SELECT * FROM users
+       WHERE LOWER(email) = $1`,
+      [cleanEmail]
+    );
+
+    const user = result.rows[0];
+
+    if (!user) {
+      return res.status(401).json({
+        error: "Invalid credentials",
+      });
+    }
+
+    // Keep password exactly as entered
+    const match = await bcrypt.compare(
+      password,
+      user.password_hash
+    );
+
+    if (!match) {
+      return res.status(401).json({
+        error: "Invalid credentials",
+      });
+    }
 
     const token = jwt.sign(
-      { id: user.id, role: user.role, verified: user.verified },
+      {
+        id: user.id,
+        role: user.role,
+        verified: user.verified,
+      },
       process.env.JWT_SECRET,
-      { expiresIn: "7d" }
+      {
+        expiresIn: "7d",
+      }
     );
 
     res.json({
@@ -191,9 +293,13 @@ router.post("/login", async (req, res) => {
         email_verified: user.email_verified,
       },
     });
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Login failed" });
+    console.error("Login error:", err);
+
+    res.status(500).json({
+      error: "Login failed",
+    });
   }
 });
 
@@ -206,7 +312,6 @@ router.post("/delete-request", requireAuth, async (req, res) => {
     const userId = req.user.id;
     const { reason } = req.body;
 
-    // Check whether the user already has a pending request
     const existing = await query(
       `SELECT id FROM deletion_requests
        WHERE user_id = $1 AND status = 'pending'`,
@@ -215,11 +320,10 @@ router.post("/delete-request", requireAuth, async (req, res) => {
 
     if (existing.rows.length > 0) {
       return res.status(409).json({
-        error: "You already have a pending account deletion request."
+        error: "You already have a pending account deletion request.",
       });
     }
 
-    // Save the deletion request in PostgreSQL
     const result = await query(
       `INSERT INTO deletion_requests (user_id, reason)
        VALUES ($1, $2)
@@ -229,17 +333,16 @@ router.post("/delete-request", requireAuth, async (req, res) => {
 
     return res.status(201).json({
       message: "Account deletion request submitted successfully.",
-      request: result.rows[0]
+      request: result.rows[0],
     });
 
   } catch (err) {
     console.error("Account deletion request error:", err);
 
     return res.status(500).json({
-      error: "Failed to submit account deletion request."
+      error: "Failed to submit account deletion request.",
     });
   }
 });
-
 
 export default router;
